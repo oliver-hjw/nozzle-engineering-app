@@ -1296,7 +1296,12 @@ function perfDrawCombined(pdfCanvas,pdfOptions){
   var colors=perfCombinedColors(),data=curve.data.slice().sort(function(a,b){return a.flow-b.flow});
   var xmin=Math.min.apply(null,data.map(function(p){return num(p.flow)}));
   var xmax=Math.max.apply(null,data.map(function(p){return num(p.flow)}));
-  if(xmin===xmax)xmax=xmin+1;
+  var dataMin=xmin,dataMax=xmax;
+  // Display bounds are independent of the digitized performance range.
+  var displayMax=perfGraphFlowValue(dataMax),target=Math.max(displayMax*1.12,0.01),rawStep=target/8;
+  var mag=Math.pow(10,Math.floor(Math.log10(rawStep))),step=[1,2,2.5,5,10].map(function(v){return v*mag}).find(function(v){return v>=rawStep})||10*mag;
+  var xTicks=Math.ceil(target/step),axisMaxDisplay=xTicks*step;
+  xmin=0;xmax=axisMaxDisplay*(perfGraphUnit()==='Lhr'?1:60);
 
   // Convert the stored metric data back to the same plotting units used in the supplied source graph.
   function flowDisplay(v){return perfGraphFlowValue(v);}  // internal L/hr -> selected graph unit
@@ -1327,6 +1332,10 @@ function perfDrawCombined(pdfCanvas,pdfOptions){
   ctx.fillText((n.selectedModel||'')+' Air Atomizing Nozzle',W/2,pdfMode?40:18);
   ctx.font=pdfMode?'28px Arial':'14px Arial';ctx.fillText('@ '+Number(curve.air).toFixed(2)+' barg Air Pressure',W/2,pdfMode?74:36);
 
+  // Shade the extra viewing space, without inventing performance data.
+  ctx.fillStyle='#f2f4f7';
+  if(dataMin>0)ctx.fillRect(L,T,Math.max(0,X(dataMin)-L),plotB-T);
+  if(dataMax<xmax)ctx.fillRect(X(dataMax),T,Math.max(0,plotR-X(dataMax)),plotB-T);
   // Grid.
   ctx.strokeStyle='#d0d5dd';ctx.lineWidth=1;
   var yTicks=10;
@@ -1334,7 +1343,6 @@ function perfDrawCombined(pdfCanvas,pdfOptions){
     var py=T+(plotB-T)*gy/yTicks;
     ctx.beginPath();ctx.moveTo(L,py);ctx.lineTo(plotR,py);ctx.stroke();
   }
-  var xTicks=8;
   for(var gx=0;gx<=xTicks;gx++){
     var px=L+(plotR-L)*gx/xTicks;
     ctx.beginPath();ctx.moveTo(px,T);ctx.lineTo(px,plotB);ctx.stroke();
@@ -1353,7 +1361,7 @@ function perfDrawCombined(pdfCanvas,pdfOptions){
 
   for(var j=0;j<=xTicks;j++){
     var f=xmin+(xmax-xmin)*j/xTicks,px2=X(f);
-    ctx.textAlign='center';ctx.fillText(fmtNum(flowDisplay(f)),px2,plotB+(pdfMode?34:22));
+    ctx.textAlign='center';ctx.fillText(String(Number((step*j).toPrecision(10))),px2,plotB+(pdfMode?34:22));
   }
 
   ctx.font=pdfMode?'bold 32px Arial':'bold 14px Arial';ctx.textAlign='center';
@@ -1409,7 +1417,7 @@ function perfDrawCombined(pdfCanvas,pdfOptions){
   // Saved design points.
   var savedPoints=(pdfMode?!pdfOptions.designPoints:perfPdfRenderOptions.hideDesignPoints)?[]:perfCurrentStoredPoints();
   savedPoints.forEach(function(pt,idx){
-    var f=Math.max(xmin,Math.min(xmax,num(pt.flow))),px=X(f);
+    var f=num(pt.flow);if(f<dataMin||f>dataMax)return;var px=X(f);
     ctx.strokeStyle='#7a271a';ctx.lineWidth=1.2;ctx.setLineDash([4,4]);
     ctx.beginPath();ctx.moveTo(px,T);ctx.lineTo(px,plotB);ctx.stroke();ctx.setLineDash([]);
     ctx.fillStyle='#7a271a';ctx.font=pdfMode?'bold 28px Arial':'bold 12px Arial';ctx.textAlign='center';ctx.fillText('P'+(idx+1),px,T-(pdfMode?8:10));
@@ -1417,11 +1425,12 @@ function perfDrawCombined(pdfCanvas,pdfOptions){
 
   // Hover / live cursor.
   var latest=savedPoints.length?savedPoints[savedPoints.length-1]:null;
-  var activeFlow=isFinite(perfCombinedState.hoverFlow)?perfCombinedState.hoverFlow:(latest?num(latest.flow):num(n.normalFlow));
+  var activeFlow=perfCombinedState.hoverFlow!=null&&isFinite(perfCombinedState.hoverFlow)?perfCombinedState.hoverFlow:(latest?num(latest.flow):num(n.normalFlow));
   activeFlow=Math.max(xmin,Math.min(xmax,activeFlow));
-  var ip=perfValueAtFlow(curve,activeFlow),cx=X(activeFlow);
+  var inData=activeFlow>=dataMin&&activeFlow<=dataMax;
+  var ip=inData?perfValueAtFlow(curve,activeFlow):null,cx=X(activeFlow);
 
-  if(!pdfMode&&isFinite(perfCombinedState.hoverFlow)){
+  if(!pdfMode&&perfCombinedState.hoverFlow!=null&&isFinite(perfCombinedState.hoverFlow)){
     ctx.strokeStyle='#101828';ctx.lineWidth=1.15;ctx.setLineDash([5,4]);
     ctx.beginPath();ctx.moveTo(cx,T);ctx.lineTo(cx,plotB);ctx.stroke();ctx.setLineDash([]);
   }
@@ -1451,14 +1460,15 @@ function perfDrawCombined(pdfCanvas,pdfOptions){
     });ctx.restore();return;
   }
   perfUpdateLiveReadout(activeFlow,ip);
+  if(!inData){$('perfLiveDrop').textContent='-';$('perfLiveOther').textContent='Outside source data range';}
   perfRenderPointList();
 
   $('perfCombinedLegend').innerHTML=series.map(function(sr){
     return '<span><i style="background:'+sr.color+'"></i>'+esc(sr.label)+'</span>';
   }).join('')+
-  '<span style="margin-left:auto;color:#667085">Source-style axes · hover values are metric</span>';
+  '<span style="margin-left:auto;color:#667085">Gray area: outside source data · hover values are metric</span>';
 
-  perfCombinedState.plot={xmin:xmin,xmax:xmax,L:L,R:plotR,T:T,B:plotB,X:X,curve:curve};
+  perfCombinedState.plot={xmin:xmin,xmax:xmax,dataMin:dataMin,dataMax:dataMax,L:L,R:plotR,T:T,B:plotB,X:X,curve:curve};
 }
 function perfCombinedPointer(e,pin){
   var canvas=$('perfCombinedCanvas'),plot=perfCombinedState.plot;if(!canvas||!plot)return;
@@ -1466,14 +1476,16 @@ function perfCombinedPointer(e,pin){
   var px=(e.clientX-rect.left)*scaleX;
   px=Math.max(plot.L,Math.min(plot.R,px));
   var flow=plot.xmin+(px-plot.L)/(plot.R-plot.L)*(plot.xmax-plot.xmin);
-  if(pin){perfCombinedState.hoverFlow=null;perfAddStoredPoint(flow)}
+  var inData=flow>=plot.dataMin&&flow<=plot.dataMax;
+  if(pin&&inData){perfCombinedState.hoverFlow=null;perfAddStoredPoint(flow)}
   else perfCombinedState.hoverFlow=flow;
   perfDrawCombined();
-  var p=perfValueAtFlow(plot.curve,flow),d=perfDroplet(p),tip=$('perfCombinedTooltip');
+  var p=inData?perfValueAtFlow(plot.curve,flow):null,d=perfDroplet(p),tip=$('perfCombinedTooltip');
   if(!tip)return;
   tip.style.display='block';
   tip.style.left=Math.min(rect.width-230,Math.max(8,(px/scaleX)+12))+'px';
   tip.style.top='52px';
+  if(!inData){tip.innerHTML='<b>Flow '+fmtPerfGraphFlow(flow)+' '+perfGraphFlowLabel()+'</b><br>Outside source data range<br>Design Point unavailable';return;}
   tip.innerHTML='<b>Flow '+fmtPerfGraphFlow(flow)+' '+perfGraphFlowLabel()+'</b>'+
     '<br>Liquid Pressure: '+(p&&isFinite(p.liquidPressure)?fmtNum(p.liquidPressure)+' barg':'-')+
     '<br>Air Flow: '+(p&&isFinite(p.airRate)?fmtNum(p.airRate)+' Nm³/hr':'-')+
@@ -1877,7 +1889,7 @@ function perfBuildPdfCanvas(){
   }
 
   // Footer
-  var foot='Digital curve based on stored performance data. Values between source points are linearly interpolated.';
+  var foot='Gray areas: outside source data. Values within source range are linearly interpolated.';
   perfDrawPdfText(ctx,foot,M,H-48,portrait?13:15,'400','left','#667085');
   perfDrawPdfText(ctx,'Liquid flow unit: '+perfGraphFlowLabel(),W-M,H-48,portrait?13:15,'600','right','#475467');
 
