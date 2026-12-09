@@ -409,7 +409,7 @@ h2,h3{margin:0 0 12px}label{display:block;font-size:12px;font-weight:800;margin:
               <div><span id="perfLiveDropLabel">DROPLET</span><b id="perfLiveDrop">-</b></div>
               <div><span>OTHER PARTICLE</span><b id="perfLiveOther">-</b></div>
             </div>
-            <div class="perf-curve-help">단일 통합 Digital Curve입니다. 마우스를 좌우로 이동하면 해당 유량의 모든 값이 실시간 보간되며, 클릭할 때마다 Design Point가 추가됩니다.</div>
+            <div class="perf-curve-help">원본 구간은 보간, 점선 연장 구간은 외삽 추정값입니다. 원본 구간 클릭 시 Design Point, 연장 구간 클릭 시 참고용 Estimated Point가 고정 표시됩니다.</div>
           </div>
           <div class="perf-combined-canvas-wrap">
             <canvas id="perfCombinedCanvas" width="1240" height="620"></canvas>
@@ -425,6 +425,7 @@ h2,h3{margin:0 0 12px}label{display:block;font-size:12px;font-weight:800;margin:
               <button id="perfClearPointsBtn" class="danger">Clear Points</button>
             </div>
             <div id="perfPointList" class="perf-point-list"></div>
+            <div id="perfEstimatePin" class="perf-point-list" style="display:none"></div>
           </div>
         </div>
       </div>
@@ -1157,7 +1158,7 @@ function perfRenderDigitalLayout(){
 }
 
 
-var perfCombinedState={hoverFlow:null,plot:null};
+var perfCombinedState={hoverFlow:null,plot:null,estimatePin:null};
 
 function perfSeriesForCurve(curve){
   if(!curve||!curve.data||!curve.data.length)return [];
@@ -1374,10 +1375,6 @@ function perfDrawCombined(pdfCanvas,pdfOptions){
   ctx.fillText((n.selectedModel||'')+' Air Atomizing Nozzle',W/2,pdfMode?40:18);
   ctx.font=pdfMode?'28px Arial':'14px Arial';ctx.fillText('@ '+Number(curve.air).toFixed(2)+' barg Air Pressure',W/2,pdfMode?74:36);
 
-  // Gray area marks extrapolation outside the digitized performance range.
-  ctx.fillStyle='#f2f4f7';
-  if(dataMin>0)ctx.fillRect(L,T,Math.max(0,X(dataMin)-L),plotB-T);
-  if(dataMax<xmax)ctx.fillRect(X(dataMax),T,Math.max(0,plotR-X(dataMax)),plotB-T);
   // Grid.
   ctx.strokeStyle='#d0d5dd';ctx.lineWidth=1;
   var yTicks=10;
@@ -1474,8 +1471,15 @@ function perfDrawCombined(pdfCanvas,pdfOptions){
   });
 
   // Hover / live cursor.
+  var pctx=current(),pinKey=JSON.stringify([pctx&&pctx.id,state.activeNozzle,n.selectedModel,curve.air]);
+  var estimatePin=(!pdfMode&&perfCombinedState.estimatePin&&perfCombinedState.estimatePin.key===pinKey)?perfCombinedState.estimatePin:null;
+  if(!pdfMode&&(!estimatePin||estimatePin.flow<xmin||estimatePin.flow>xmax||(estimatePin.flow>=dataMin&&estimatePin.flow<=dataMax))){perfCombinedState.estimatePin=null;estimatePin=null;}
+  if(estimatePin){
+    var ex=X(estimatePin.flow);ctx.save();ctx.strokeStyle='#7a271a';ctx.lineWidth=1.6;ctx.setLineDash([3,5]);ctx.beginPath();ctx.moveTo(ex,T);ctx.lineTo(ex,plotB);ctx.stroke();ctx.setLineDash([]);
+    ctx.font='bold 12px Arial';ctx.fillStyle='#7a271a';ctx.textAlign='center';ctx.fillText('EST.',Math.max(L+17,Math.min(plotR-17,ex)),T-10);ctx.restore();
+  }
   var latest=savedPoints.length?savedPoints[savedPoints.length-1]:null;
-  var activeFlow=perfCombinedState.hoverFlow!=null&&isFinite(perfCombinedState.hoverFlow)?perfCombinedState.hoverFlow:(latest?num(latest.flow):num(n.normalFlow));
+  var activeFlow=perfCombinedState.hoverFlow!=null&&isFinite(perfCombinedState.hoverFlow)?perfCombinedState.hoverFlow:(estimatePin?estimatePin.flow:(latest?num(latest.flow):num(n.normalFlow)));
   activeFlow=Math.max(xmin,Math.min(xmax,activeFlow));
   var inData=activeFlow>=dataMin&&activeFlow<=dataMax;
   var ip=perfGraphTrendReadout(curve,activeFlow,xmin,xmax,dataMin,dataMax),cx=X(activeFlow);
@@ -1516,11 +1520,20 @@ function perfDrawCombined(pdfCanvas,pdfOptions){
     $('perfLiveOther').textContent='ESTIMATED (extrapolation) · '+(perfOtherParticleText(ip)||'No additional data');
   }
   perfRenderPointList();
+  var eb=$('perfEstimatePin');if(eb){
+    eb.style.display=estimatePin?'block':'none';eb.innerHTML='';
+    if(estimatePin){
+      var ev=perfGraphTrendReadout(curve,estimatePin.flow,xmin,xmax,dataMin,dataMax),ed=perfDroplet(ev);
+      function estimated(v,unit){return Number.isFinite(v)?'≈ '+fmtNum(v)+' '+unit:'-';}
+      eb.innerHTML='<div class="perf-point-item"><div class="perf-point-tag">ESTIMATED</div><div class="perf-point-values"><b>'+fmtPerfGraphFlow(estimatePin.flow)+' '+perfGraphFlowLabel()+'</b> · Liquid P. '+estimated(ev.liquidPressure,'barg')+' · Air '+estimated(ev.airRate,'Nm³/hr')+' · '+esc(ed.label||'Droplet')+' '+estimated(ed.value,'μm')+(perfOtherParticleText(ev)?'<br>Estimated: '+esc(perfOtherParticleText(ev)):'')+'<br>Reference only · not saved as Design Point</div><button class="danger perf-point-remove" type="button" aria-label="Clear estimated point">×</button></div>';
+      eb.querySelector('button').onclick=function(){perfCombinedState.estimatePin=null;perfCombinedState.hoverFlow=null;perfDrawCombined();};
+    }
+  }
 
   $('perfCombinedLegend').innerHTML=series.map(function(sr){
     return '<span><i style="background:'+sr.color+'"></i>'+esc(sr.label)+'</span>';
   }).join('')+
-  '<span style="margin-left:auto;color:#667085">Dotted extensions / gray area: ESTIMATED (not source data) · hover values are metric</span>';
+  '<span style="margin-left:auto;color:#667085">Dotted extensions: ESTIMATED (not source data) · click to pin estimate</span>';
 
   perfCombinedState.plot={xmin:xmin,xmax:xmax,dataMin:dataMin,dataMax:dataMax,L:L,R:plotR,T:T,B:plotB,X:X,curve:curve};
 }
@@ -1531,8 +1544,11 @@ function perfCombinedPointer(e,pin){
   px=Math.max(plot.L,Math.min(plot.R,px));
   var flow=plot.xmin+(px-plot.L)/(plot.R-plot.L)*(plot.xmax-plot.xmin);
   var inData=flow>=plot.dataMin&&flow<=plot.dataMax;
-  if(pin&&inData){perfCombinedState.hoverFlow=null;perfAddStoredPoint(flow)}
-  else perfCombinedState.hoverFlow=flow;
+  if(pin){
+    perfCombinedState.hoverFlow=null;
+    if(inData){perfCombinedState.estimatePin=null;perfAddStoredPoint(flow);}
+    else{var pp=current(),nn=activeNozzle();perfCombinedState.estimatePin={key:JSON.stringify([pp&&pp.id,state.activeNozzle,nn&&nn.selectedModel,plot.curve.air]),flow:flow};}
+  }else perfCombinedState.hoverFlow=flow;
   perfDrawCombined();
   var p=perfGraphTrendReadout(plot.curve,flow,plot.xmin,plot.xmax,plot.dataMin,plot.dataMax),d=perfDroplet(p),tip=$('perfCombinedTooltip');
   if(!tip)return;
@@ -1540,7 +1556,7 @@ function perfCombinedPointer(e,pin){
   tip.style.left=Math.min(rect.width-230,Math.max(8,(px/scaleX)+12))+'px';
   tip.style.top='52px';
   var prefix=inData?'':'≈ ';
-  tip.innerHTML='<b>Flow '+fmtPerfGraphFlow(flow)+' '+perfGraphFlowLabel()+'</b>'+(!inData?'<br><b>ESTIMATED (extrapolation)</b><br>Reference only · Design Point unavailable':'')+
+  tip.innerHTML='<b>Flow '+fmtPerfGraphFlow(flow)+' '+perfGraphFlowLabel()+'</b>'+(!inData?'<br><b>ESTIMATED (extrapolation)</b><br>Reference only · click to pin estimate':'')+
     '<br>Liquid Pressure: '+(p&&isFinite(p.liquidPressure)?prefix+fmtNum(p.liquidPressure)+' barg':'-')+
     '<br>Air Flow: '+(p&&isFinite(p.airRate)?prefix+fmtNum(p.airRate)+' Nm³/hr':'-')+
     '<br>'+(d.label||'Droplet')+': '+(Number.isFinite(d.value)?prefix+fmtNum(d.value)+' μm':'-')+
